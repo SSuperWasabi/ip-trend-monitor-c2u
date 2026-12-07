@@ -1,3 +1,109 @@
+# .github/workflows/deploy.yml (2026-12-07 보완)
+#  1) build / deploy 2개 job 분리 - "Re-run failed jobs" 시 artifact 중복 오류 방지
+#  2) index.html 만 게시 (화이트리스트)
+#  3) Pages 배포 일시 오류 대비: 실패 시 60초 대기 후 1회 자동 재시도
+#  4) 배포 후 라이브 <title> 검증 (최대 10분)
+#  5) 월 12:20 KST 안전망 재배포 (13:00 뉴스레터 발송 전)
+#  6) 실패 시 이슈 자동 생성 -> 메일 알림
+
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '20 3 * * 1'   # 매주 월 03:20 UTC = 12:20 KST
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  issues: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      expected_title: ${{ steps.prep.outputs.title }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare publish directory (index.html only)
+        id: prep
+        run: |
+          test -s index.html || { echo "index.html 없음/빈 파일"; exit 1; }
+          grep -q '<title>IP Trend News Monitor' index.html || { echo "템플릿 title 없음"; exit 1; }
+          mkdir -p _site
+          cp index.html _site/index.html
+          touch _site/.nojekyll
+          echo "title=$(grep -o '<title>[^<]*</title>' index.html | head -1)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    environment:
+      name: github-pages
+      url: ${{ steps.d1.outputs.page_url || steps.d2.outputs.page_url }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Deploy (attempt 1)
+        id: d1
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+
+      - name: Wait before retry
+        if: steps.d1.outcome == 'failure'
+        run: sleep 60
+
+      - name: Deploy (attempt 2)
+        id: d2
+        if: steps.d1.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+
+      - name: Verify live page
+        env:
+          EXPECTED_TITLE: ${{ needs.build.outputs.expected_title }}
+        run: |
+          URL="https://ssuperwasabi.github.io/ip-trend-monitor-c2u/"
+          LIVE=""
+          for i in $(seq 1 20); do
+            LIVE=$(curl -fsSL -H 'Cache-Control: no-cache' "$URL?v=$GITHUB_RUN_ID-$i" | grep -o '<title>[^<]*</title>' | head -1 || true)
+            echo "try $i: $LIVE"
+            [ "$LIVE" = "$EXPECTED_TITLE" ] && { echo "라이브 반영 확인"; exit 0; }
+            sleep 30
+          done
+          echo "::error::라이브 페이지가 아직 이전 버전입니다 (expected: $EXPECTED_TITLE / live: $LIVE)"
+          exit 1
+
+  notify:
+    needs: [build, deploy]
+    if: failure()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open issue on failure
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `[배포 실패] ${new Date().toISOString().slice(0,10)} IP Trend Monitor`,
+              body: `배포 또는 라이브 검증 실패.\n\nRun: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}\n\n조치: Run 페이지에서 "Re-run failed jobs" 또는 Actions > Deploy to GitHub Pages > Run workflow. 뉴스레터 예약 발송 전이면 발송 보류.`
+            });
 name: Deploy to GitHub Pages
 
 on:
