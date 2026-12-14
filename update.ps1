@@ -65,6 +65,8 @@ try {
 
     # ---- 2) 커밋 & 푸시 ----
     git -c commit.gpgsign=false commit -m "content: update dashboard to $dateTag"
+    # 원격에 로컬에 없는 커밋(예: GitHub 웹에서 수정한 워크플로)이 있으면 push가 거절되므로 먼저 받아서 합친다
+    git pull --rebase --autostash origin main
     git push origin main
 
     Write-Host ""
